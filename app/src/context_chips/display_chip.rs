@@ -43,6 +43,9 @@ use crate::completer::SessionContext;
 use crate::context_chips::git_branch_on_click::{
     is_plausible_new_branch_name, GitBranchOnClickValue,
 };
+use crate::context_chips::jj_bookmark_on_click::{
+    filter_jj_bookmark_values, is_plausible_new_bookmark_name,
+};
 use crate::context_chips::node_version_popup::{NodeVersionPopupEvent, NodeVersionPopupView};
 use crate::context_chips::spacing;
 use crate::settings::{AISettings, AISettingsChangedEvent, InputSettings};
@@ -381,6 +384,10 @@ pub enum DisplayChipKind {
         menu_open: bool,
         menu: ViewHandle<DisplayChipMenu>,
     },
+    JjBookmark {
+        menu_open: bool,
+        menu: ViewHandle<DisplayChipMenu>,
+    },
     GithubPullRequest,
     GitDiffStats {
         line_changes_info: Option<GitLineChanges>,
@@ -393,6 +400,7 @@ impl DisplayChipKind {
             DisplayChipKind::WorkingDirectory { menu_open, .. } => *menu_open,
             DisplayChipKind::NodeVersion { popup_open, .. } => *popup_open,
             DisplayChipKind::GitBranch { menu_open, .. } => *menu_open,
+            DisplayChipKind::JjBookmark { menu_open, .. } => *menu_open,
             DisplayChipKind::GithubPullRequest
             | DisplayChipKind::GitDiffStats { .. }
             | DisplayChipKind::Text
@@ -506,6 +514,62 @@ impl GenericMenuItem for CreateGitBranch {
 
     fn name(&self) -> String {
         format!("Create new branch \"{}\"", self.0)
+    }
+
+    fn icon(&self, _app: &AppContext) -> Option<Icon> {
+        Some(Icon::Plus)
+    }
+
+    fn action_data(&self) -> String {
+        self.0.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct JjBookmarkItem(String);
+
+impl GenericMenuItem for JjBookmarkItem {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn name(&self) -> String {
+        self.0.clone()
+    }
+
+    fn icon(&self, _app: &AppContext) -> Option<Icon> {
+        Some(Icon::GitBranch)
+    }
+
+    fn action_data(&self) -> String {
+        self.0.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CreateJjBookmark(String);
+
+impl CreateJjBookmark {
+    pub(crate) fn new(name: String) -> Self {
+        Self(name.trim().to_string())
+    }
+
+    pub(crate) fn bookmark_name(&self) -> &str {
+        &self.0
+    }
+
+    fn command(&self) -> String {
+        format_create_jj_bookmark_command(&self.0)
+    }
+}
+
+impl GenericMenuItem for CreateJjBookmark {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn name(&self) -> String {
+        format!("Create new bookmark \"{}\"", self.0)
     }
 
     fn icon(&self, _app: &AppContext) -> Option<Icon> {
@@ -639,6 +703,59 @@ impl DisplayChip {
                 });
 
                 DisplayChipKind::GitBranch {
+                    menu_open: false,
+                    menu: menu_view,
+                }
+            }
+            ContextChipKind::JjBookmark => {
+                let jj_bookmark_items: Vec<JjBookmarkItem> =
+                    filter_jj_bookmark_values(Some(chip_result.on_click_values.clone()))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(JjBookmarkItem)
+                        .collect();
+
+                let menu_view = ctx.add_typed_action_view(move |ctx| {
+                    DisplayChipMenu::new(jj_bookmark_items, None, ChipMenuType::JjBookmarks, ctx)
+                        .with_create_item_from_query(Arc::new(|query: &str| {
+                            if !is_plausible_new_bookmark_name(query) {
+                                return None;
+                            }
+                            let create_bookmark = CreateJjBookmark::new(query.to_string());
+                            let arc: Arc<dyn GenericMenuItem> = Arc::new(create_bookmark);
+                            Some(arc)
+                        }))
+                });
+                ctx.subscribe_to_view(&menu_view, |me, _, event, ctx| match event {
+                    PromptDisplayMenuEvent::MenuAction(generic_event) => {
+                        let action_item = generic_event.action_item.as_any();
+                        let command =
+                            if let Some(bookmark) = action_item.downcast_ref::<JjBookmarkItem>() {
+                                format_jj_new_command(&bookmark.0)
+                            } else if let Some(create_bookmark) =
+                                action_item.downcast_ref::<CreateJjBookmark>()
+                            {
+                                create_bookmark.command()
+                            } else {
+                                log::warn!(
+                                    "MenuAction event should contain a JjBookmarkItem or \
+                                     CreateJjBookmark action item"
+                                );
+                                return;
+                            };
+
+                        ctx.emit(PromptDisplayChipEvent::TryExecuteCommand(command));
+                        me.close_jj_bookmark_menu(ctx);
+                        ctx.notify();
+                    }
+                    PromptDisplayMenuEvent::CloseMenu => {
+                        me.close_jj_bookmark_menu(ctx);
+                        ctx.emit(PromptDisplayChipEvent::ToggleMenu { open: false });
+                        ctx.notify();
+                    }
+                });
+
+                DisplayChipKind::JjBookmark {
                     menu_open: false,
                     menu: menu_view,
                 }
@@ -918,6 +1035,15 @@ impl DisplayChip {
         }
     }
 
+    pub fn close_jj_bookmark_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        if let DisplayChipKind::JjBookmark { menu_open, menu } = &mut self.display_chip_kind {
+            *menu_open = false;
+            menu.update(ctx, |menu, _| {
+                menu.reset_selected_index();
+            });
+        }
+    }
+
     pub fn close_working_directory_menu(&mut self, ctx: &mut ViewContext<Self>) {
         if let DisplayChipKind::WorkingDirectory {
             menu_open, menu, ..
@@ -943,6 +1069,12 @@ impl DisplayChip {
                 }
             }
             DisplayChipKind::GitBranch { menu_open, menu } => {
+                if *menu_open {
+                    ctx.focus(menu);
+                    return true;
+                }
+            }
+            DisplayChipKind::JjBookmark { menu_open, menu } => {
                 if *menu_open {
                     ctx.focus(menu);
                     return true;
@@ -1106,6 +1238,79 @@ impl DisplayChip {
             hover
                 .on_click(|ctx, _app, _position| {
                     ctx.dispatch_typed_action(DisplayChipAction::OpenBranchSelector);
+                })
+                .with_cursor(Cursor::PointingHand)
+                .finish()
+        };
+
+        let mut stack = Stack::new().with_child(hover);
+
+        if menu_open {
+            let positioning = self.menu_positioning_provider.menu_position(app);
+            let (parent_anchor, child_anchor) = Self::positioning_to_anchors(positioning);
+            let offset = match positioning {
+                MenuPositioning::BelowInputBox => vec2f(0., 4.),
+                MenuPositioning::AboveInputBox => vec2f(0., -4.),
+            };
+            stack.add_positioned_overlay_child(
+                ChildView::new(menu).finish(),
+                OffsetPositioning::offset_from_parent(
+                    offset,
+                    ParentOffsetBounds::WindowByPosition,
+                    parent_anchor,
+                    child_anchor,
+                ),
+            );
+        }
+
+        stack.finish()
+    }
+
+    fn jj_bookmark_chip(
+        &self,
+        menu_open: bool,
+        menu: &ViewHandle<DisplayChipMenu>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let font_color = if self.is_in_agent_view {
+            agent_view_chip_color(appearance)
+        } else {
+            appearance.theme().ansi_fg_green()
+        };
+
+        let is_interactive =
+            !self.is_shared_session_viewer && !self.is_cli_agent_session_active(app);
+        let is_in_agent_view = self.is_in_agent_view;
+        let chip_text = self.text.clone();
+        let hover = Hoverable::new(self.mouse_state.clone(), move |state| {
+            let hovered = state.is_hovered() && is_interactive;
+            let mut config =
+                UdiChipConfig::new_with_icon(Icon::GitBranch, font_color, chip_text.clone())
+                    .with_hovered(hovered);
+            if is_in_agent_view {
+                config = config.for_agent_view();
+            }
+            let chip_element = render_udi_chip(config, appearance);
+
+            let mut stack = Stack::new().with_child(chip_element);
+            if state.is_hovered() && is_interactive && !menu_open {
+                let tool_tip = appearance
+                    .ui_builder()
+                    .tool_tip("Change jj bookmark".to_string())
+                    .build()
+                    .finish();
+                stack.add_positioned_overlay_child(tool_tip, udi_tooltip_positioning());
+            }
+            stack.finish()
+        });
+
+        let hover = if !is_interactive {
+            hover.finish()
+        } else {
+            hover
+                .on_click(|ctx, _app, _position| {
+                    ctx.dispatch_typed_action(DisplayChipAction::ToggleMenu);
                 })
                 .with_cursor(Cursor::PointingHand)
                 .finish()
@@ -1563,6 +1768,9 @@ impl DisplayChip {
             DisplayChipKind::GitBranch { menu_open, menu } => {
                 Some(self.git_branch_chip(*menu_open, menu, app))
             }
+            DisplayChipKind::JjBookmark { menu_open, menu } => {
+                Some(self.jj_bookmark_chip(*menu_open, menu, app))
+            }
             DisplayChipKind::GithubPullRequest => Some(self.github_pull_request_chip(app)),
             DisplayChipKind::GitDiffStats { line_changes_info } => {
                 self.git_diff_stats_chip(line_changes_info, app)
@@ -1644,6 +1852,13 @@ impl TypedActionView for DisplayChip {
                 DisplayChipKind::WorkingDirectory {
                     menu_open, menu, ..
                 } => {
+                    *menu_open = false;
+                    menu.update(ctx, |menu, _| {
+                        menu.reset_selected_index();
+                    });
+                    ctx.notify();
+                }
+                DisplayChipKind::JjBookmark { menu_open, menu } => {
                     *menu_open = false;
                     menu.update(ctx, |menu, _| {
                         menu.reset_selected_index();
@@ -1743,6 +1958,19 @@ impl TypedActionView for DisplayChip {
                             ctx.focus_self();
                         }
                         ctx.emit(PromptDisplayChipEvent::ToggleMenu { open: is_open });
+                        ctx.notify();
+                    }
+                    DisplayChipKind::JjBookmark { menu, menu_open } => {
+                        *menu_open = !*menu_open;
+                        let is_menu_open = *menu_open;
+                        if is_menu_open {
+                            ctx.focus(menu);
+                        } else {
+                            menu.update(ctx, |menu, _| {
+                                menu.reset_selected_index();
+                            });
+                        }
+                        ctx.emit(PromptDisplayChipEvent::ToggleMenu { open: is_menu_open });
                         ctx.notify();
                     }
                     _ => {}
@@ -1856,6 +2084,17 @@ fn shell_single_quote(value: &str) -> String {
 
 fn format_change_directory_command(dir_name: &str) -> String {
     format!("cd {}", shell_single_quote(dir_name))
+}
+
+fn format_jj_new_command(bookmark_name: &str) -> String {
+    format!("jj new {}", shell_single_quote(bookmark_name))
+}
+
+fn format_create_jj_bookmark_command(bookmark_name: &str) -> String {
+    format!(
+        "jj bookmark create {} -r @",
+        shell_single_quote(bookmark_name)
+    )
 }
 
 pub fn format_git_branch_command(encoded_git_branch_on_click_value: &str) -> String {

@@ -223,6 +223,84 @@ pub fn svn_dirty_items() -> ShellCommandGenerator {
     ShellCommandGenerator::new(command, Some(vec!["svn".to_owned()]))
 }
 
+/// Generator function that shows the current jj bookmark name, or the short change ID as fallback.
+pub fn jj_bookmark_or_change_id() -> ShellCommandGenerator {
+    // When @ has a bookmark, show it. When anonymous, show the 8-char change_id
+    // and, if any ancestor carries a bookmark, append " on <nearest_bookmark>"
+    // for context (e.g. "abcdefgh on main"). Uses `latest()` to pick the
+    // topologically nearest ancestor, which coincides with the most-recent
+    // commit in typical linear stacks.
+    const SH_COMMAND: &str = concat!(
+        "_jj_bm=$(jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'if(bookmarks,bookmarks,\"\")' 2>/dev/null);",
+        " if [ -n \"$_jj_bm\" ]; then echo \"$_jj_bm\";",
+        " else _jj_cid=$(jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'change_id.short(8)' 2>/dev/null);",
+        " _jj_abm=$(jj log -r 'latest(ancestors(@) & bookmarks() ~ @)'",
+        " --no-graph --ignore-working-copy --template 'bookmarks' 2>/dev/null);",
+        " [ -n \"$_jj_abm\" ] && echo \"$_jj_cid on $_jj_abm\" || echo \"$_jj_cid\"; fi",
+    );
+    const FISH_COMMAND: &str = concat!(
+        "set _jj_bm (jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'if(bookmarks,bookmarks,\"\")' 2>/dev/null);",
+        " if test -n \"$_jj_bm\"; echo $_jj_bm;",
+        " else; set _jj_cid (jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'change_id.short(8)' 2>/dev/null);",
+        " set _jj_abm (jj log -r 'latest(ancestors(@) & bookmarks() ~ @)'",
+        " --no-graph --ignore-working-copy --template 'bookmarks' 2>/dev/null);",
+        " if test -n \"$_jj_abm\"; echo \"$_jj_cid on $_jj_abm\"; else; echo $_jj_cid; end; end",
+    );
+    const PWSH_COMMAND: &str = concat!(
+        "$_jj_bm = jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'if(bookmarks,bookmarks,\"\")' 2>$null;",
+        " if ($_jj_bm) { $_jj_bm } else {",
+        " $_jj_cid = jj log -r @ --no-graph --ignore-working-copy",
+        " --template 'change_id.short(8)' 2>$null;",
+        " $_jj_abm = jj log -r 'latest(ancestors(@) & bookmarks() ~ @)'",
+        " --no-graph --ignore-working-copy --template 'bookmarks' 2>$null;",
+        " if ($_jj_abm) { \"$_jj_cid on $_jj_abm\" } else { $_jj_cid } }",
+    );
+    let command = ShellCommand::shell_specific([
+        (ShellType::Bash, SH_COMMAND.to_string()),
+        (ShellType::Zsh, SH_COMMAND.to_string()),
+        (ShellType::Fish, FISH_COMMAND.to_string()),
+        (ShellType::PowerShell, PWSH_COMMAND.to_string()),
+    ]);
+    ShellCommandGenerator::new(command, Some(vec!["jj".to_owned()]))
+}
+
+/// Generator function that shows the number of files changed in the jj working copy.
+pub fn jj_diff_stats() -> ShellCommandGenerator {
+    const SH_COMMAND: &str = "count=$(jj diff --name-only 2>/dev/null | wc -l | tr -d ' ') \
+        && [ \"$count\" -gt 0 ] && echo \"$count\"";
+    const FISH_COMMAND: &str =
+        "set count (jj diff --name-only 2>/dev/null | wc -l | string trim); \
+        test $count -gt 0 && echo $count";
+    const PWSH_COMMAND: &str =
+        "$count = (jj diff --name-only 2>$null | Measure-Object -Line).Lines; \
+        if ($count -gt 0) { $count }";
+    let command = ShellCommand::shell_specific([
+        (ShellType::Bash, SH_COMMAND.to_string()),
+        (ShellType::Zsh, SH_COMMAND.to_string()),
+        (ShellType::Fish, FISH_COMMAND.to_string()),
+        (ShellType::PowerShell, PWSH_COMMAND.to_string()),
+    ]);
+    ShellCommandGenerator::new(command, Some(vec!["jj".to_owned()]))
+}
+
+/// Generator function that lists all local jj bookmarks (used for the on-click menu).
+pub fn jj_bookmarks() -> ShellCommandGenerator {
+    const SH_COMMAND: &str = "jj bookmark list 2>/dev/null";
+    const PWSH_COMMAND: &str = "jj bookmark list 2>$null";
+    let command = ShellCommand::shell_specific([
+        (ShellType::Bash, SH_COMMAND.to_string()),
+        (ShellType::Zsh, SH_COMMAND.to_string()),
+        (ShellType::Fish, SH_COMMAND.to_string()),
+        (ShellType::PowerShell, PWSH_COMMAND.to_string()),
+    ]);
+    ShellCommandGenerator::new(command, Some(vec!["jj".to_owned()]))
+}
+
 fn safe_git_powershell(cmd: &str) -> String {
     format!(
         "\

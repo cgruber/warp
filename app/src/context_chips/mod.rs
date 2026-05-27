@@ -7,6 +7,7 @@ pub mod display;
 pub mod display_chip;
 pub mod display_menu;
 pub(crate) mod git_branch_on_click;
+pub(crate) mod jj_bookmark_on_click;
 pub(crate) mod logging;
 pub mod node_version_popup;
 pub mod prompt;
@@ -175,6 +176,8 @@ pub enum ContextChipKind {
     KubernetesContext,
     SvnBranch,
     SvnDirtyItems,
+    JjBookmark,
+    JjDiffStats,
     // This is for backwards compatibility with the old "RemoteLogin" chip.
     // We originally had two different chips for different input types, this has since been consolidated.
     #[serde(alias = "RemoteLogin")]
@@ -323,6 +326,21 @@ impl ContextChipKind {
                 None,
                 RefreshConfig::OnDemandOnly,
             )),
+            Self::JjBookmark => Some(ContextChip::shell_builtin(
+                "Jj Bookmark",
+                builtins::jj_bookmark_or_change_id(),
+                Some(builtins::jj_bookmarks()),
+                GIT_REFRESH_CONFIG,
+            )),
+            Self::JjDiffStats => Some(
+                ContextChip::shell_builtin(
+                    "Jj Diff Stats",
+                    builtins::jj_diff_stats(),
+                    None,
+                    GIT_REFRESH_CONFIG,
+                )
+                .with_allow_empty_value(),
+            ),
             Self::Ssh => Some(ContextChip::builtin(
                 "Remote Login",
                 builtins::ssh_session,
@@ -383,6 +401,8 @@ impl ContextChipKind {
             Self::KubernetesContext => ChipValue::Text("kube-context".to_string()),
             Self::SvnBranch => ChipValue::Text("svn-feature-branch".to_string()),
             Self::SvnDirtyItems => ChipValue::Text("3".to_string()),
+            Self::JjBookmark => ChipValue::Text("yqoszlyt".to_string()),
+            Self::JjDiffStats => ChipValue::Text("3".to_string()),
             Self::Ssh => ChipValue::Text("alice@127.0.0.1".to_string()),
             Self::Subshell => ChipValue::Text("bash".to_string()),
             Self::AgentPlanAndTodoList => ChipValue::Text("Plan and Todo List".to_string()),
@@ -415,6 +435,8 @@ impl ContextChipKind {
             Self::KubernetesContext => prompt_colors.input_prompt_kubernetes,
             Self::SvnBranch => prompt_colors.input_prompt_branch,
             Self::SvnDirtyItems => prompt_colors.input_prompt_svn,
+            Self::JjBookmark => prompt_colors.input_prompt_jj,
+            Self::JjDiffStats => prompt_colors.input_prompt_jj,
             Self::Ssh => prompt_colors.input_prompt_ssh,
             Self::Subshell => prompt_colors.input_prompt_subshell,
             Self::AgentPlanAndTodoList => prompt_colors.input_prompt_agent_mode_hint,
@@ -450,6 +472,8 @@ impl ContextChipKind {
             Self::KubernetesContext => format!("⎈ {text}"),
             Self::SvnBranch => format!("svn:({text})"),
             Self::SvnDirtyItems => format!("±{text}"),
+            Self::JjBookmark => format!("jj:({text})"),
+            Self::JjDiffStats => format!("±{text}"),
             _ => text,
         }
     }
@@ -506,8 +530,8 @@ impl ContextChipKind {
                 Some(Icon::Terminal)
             }
             Self::NodeVersion => Some(Icon::NodeJS),
-            Self::ShellGitBranch | Self::SvnBranch => Some(Icon::GitBranch),
-            Self::GitDiffStats | Self::SvnDirtyItems => Some(Icon::File),
+            Self::ShellGitBranch | Self::SvnBranch | Self::JjBookmark => Some(Icon::GitBranch),
+            Self::GitDiffStats | Self::SvnDirtyItems | Self::JjDiffStats => Some(Icon::File),
             Self::GithubPullRequest => Some(Icon::Github),
             Self::KubernetesContext => Some(Icon::Globe),
             Self::AgentPlanAndTodoList => Some(Icon::CheckSkinny),
@@ -546,6 +570,8 @@ pub fn available_chips() -> Vec<ContextChipKind> {
         ContextChipKind::KubernetesContext,
         ContextChipKind::SvnBranch,
         ContextChipKind::SvnDirtyItems,
+        ContextChipKind::JjBookmark,
+        ContextChipKind::JjDiffStats,
     ]);
     chips
 }
@@ -591,6 +617,8 @@ pub fn chips_to_string(chips: impl Iterator<Item = ChipResult>) -> String {
         match (chip_kind, next_chip_kind) {
             // Omit the space between adjacent Svn chips.
             (ContextChipKind::SvnBranch, Some(ContextChipKind::SvnDirtyItems)) => (),
+            // Omit the space between adjacent jj chips.
+            (ContextChipKind::JjBookmark, Some(ContextChipKind::JjDiffStats)) => (),
             (_, Some(_)) => {
                 // Add padding after non-empty chips.
                 if !chip_display_value.is_empty() {
@@ -658,6 +686,28 @@ pub fn render_text_from_kind(
                 styles.font_properties,
             );
         }
+        ContextChipKind::JjBookmark => {
+            text.add_text_with_highlights(
+                "jj:(",
+                if is_in_agent_view {
+                    styles.value_color
+                } else {
+                    prompt_colors.input_prompt_jj
+                },
+                styles.font_properties,
+            );
+        }
+        ContextChipKind::JjDiffStats => {
+            text.add_text_with_highlights(
+                "±",
+                if is_in_agent_view {
+                    styles.value_color
+                } else {
+                    prompt_colors.input_prompt_jj
+                },
+                styles.font_properties,
+            );
+        }
         ContextChipKind::KubernetesContext => {
             text.add_text_with_highlights(
                 "⎈ ",
@@ -697,6 +747,17 @@ pub fn render_text_from_kind(
                     styles.value_color
                 } else {
                     prompt_colors.input_prompt_svn
+                },
+                styles.font_properties,
+            );
+        }
+        ContextChipKind::JjBookmark => {
+            text.add_text_with_highlights(
+                ")",
+                if is_in_agent_view {
+                    styles.value_color
+                } else {
+                    prompt_colors.input_prompt_jj
                 },
                 styles.font_properties,
             );
